@@ -16,6 +16,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"iter"
 	"time"
 
@@ -36,6 +37,9 @@ const (
 	EventToolResult
 	// EventDone is the terminal event; its Result holds the final run result.
 	EventDone
+	// EventApplication carries a structured application-defined event.
+	// It does not represent an LLM-selected tool invocation.
+	EventApplication
 )
 
 // Event is a single streaming event produced by Agent.RunStream.
@@ -61,6 +65,10 @@ type Event struct {
 	// Result holds the final agent result (EventDone), or the partial result
 	// of a failed run, with its Summary, alongside the error.
 	Result *Result
+	// ApplicationSchema identifies a versioned application event schema.
+	ApplicationSchema string
+	// ApplicationPayload contains structured JSON for EventApplication.
+	ApplicationPayload json.RawMessage
 }
 
 // emitFunc pushes an Event to a streaming consumer. It returns false once

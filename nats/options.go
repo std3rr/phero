@@ -58,6 +58,7 @@ type serverConfig struct {
 	attachmentsOk    bool
 	endpointMetadata map[string]string
 	eventStreaming   bool
+	eventProjector   EventProjector
 	// heartbeatInterval is the cadence of heartbeat publication (§8.2).
 	heartbeatInterval time.Duration
 	// keepaliveInterval is the cadence of mid-stream ack chunks (§6.4).
@@ -271,7 +272,19 @@ func FilterBySession(session string) DiscoverOption {
 
 // WithEventStreaming permits an explicitly requested event response mode.
 // When opted into by both peers, text and reasoning deltas are streamed.
-// Tool contents remain excluded.
+// Tool contents remain excluded by the default event projector.
 func WithEventStreaming(enabled bool) ServerOption {
 	return func(c *serverConfig) { c.eventStreaming = enabled }
+}
+
+// WithEventProjector installs an application-controlled projection of
+// non-terminal execution events onto an explicitly opted-in NAP stream.
+//
+// The projector is a disclosure boundary, not an execution authority.
+// Without a projector, existing text/reasoning behavior is preserved
+// and tool/application events are excluded.
+func WithEventProjector(projector EventProjector) ServerOption {
+	return func(c *serverConfig) {
+		c.eventProjector = projector
+	}
 }

@@ -16,7 +16,6 @@ package nats
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"iter"
@@ -644,9 +643,9 @@ func (s *Server) handleStatus(_ context.Context, req natsio.Request) {
 	_ = req.Respond(encodeHeartbeat(s.heartbeat(instanceID)))
 }
 
-// sendEventStream emits assistant text and reasoning deltas when event
-// streaming is opted into. Tool payloads remain excluded. The terminal
-// response remains canonical NAP.
+// sendEventStream projects non-terminal events when event streaming
+// is opted into. The default projector excludes tool and application
+// events. The terminal response remains canonical NAP.
 func (s *Server) sendEventStream(
 	ctx context.Context,
 	req natsio.Request,
@@ -670,62 +669,74 @@ func (s *Server) sendEventStream(
 			return
 		}
 
-		switch event.Type {
-		case agent.EventTextDelta, agent.EventReasoningDelta:
-			delta := event.TextDelta
-			eventKind := "text_delta"
-			if event.Type == agent.EventReasoningDelta {
-				delta = event.ReasoningDelta
-				eventKind = "reasoning_delta"
-			}
-			if delta == "" {
-				continue
-			}
-			data, err := json.Marshal(struct {
-				Schema    string `json:"schema"`
-				Event     string `json:"event"`
-				Delta     string `json:"delta"`
-				Iteration int    `json:"iteration,omitempty"`
-			}{
-				Schema:    "agent-event.v1",
-				Event:     eventKind,
-				Delta:     delta,
-				Iteration: event.Iteration,
-			})
-			if err != nil {
-				stop()
-				sendError(req, "500", errCodeInternal, "encode event")
-				return
-			}
-			chunk, err := json.Marshal(struct {
-				Type string          `json:"type"`
-				Data json.RawMessage `json:"data"`
-			}{Type: "agent_event", Data: data})
-			if err != nil {
-				stop()
-				sendError(req, "500", errCodeInternal, "encode event")
-				return
-			}
-			if len(chunk) > s.maxPublishBytes() {
-				stop()
-				sendError(req, "500", errCodeResponseTooLarge, "event exceeds max_payload")
-				return
-			}
-			if err := req.Respond(chunk); err != nil {
-				stop()
-				sendError(req, "500", errCodeResponseFailed, "send event failed")
-				return
-			}
-		case agent.EventDone:
+		if err := ctx.Err(); err != nil {
+			stop()
+			sendCodedError(req, s.errorFor(ctx, err))
+			return
+		}
+
+		if event.Type == agent.EventDone {
 			if event.Result == nil {
 				stop()
 				sendError(req, "500", errCodeInternal, "stream completed without a result")
 				return
 			}
+
 			s.warnDroppedHandoffs(ctx, event.Result)
 			stop()
 			s.sendResponse(req, event.Result.ReplyText())
 			return
+		}
+
+		projector := s.cfg.eventProjector
+		if projector == nil {
+			projector = defaultEventProjector
+		}
+
+		events, err := projector(ctx, event)
+		if err != nil {
+			stop()
+			sendError(req, "500", errCodeInternal, "project event")
+			return
+		}
+
+		if len(events) > maxProjectedEventsPerEvent {
+			stop()
+			sendError(req, "500", errCodeInternal, "too many projected events")
+			return
+		}
+
+		for _, projected := range events {
+			if err := ctx.Err(); err != nil {
+				stop()
+				sendCodedError(req, s.errorFor(ctx, err))
+				return
+			}
+
+			chunk, err := encodeProjectedEvent(projected)
+			if err != nil {
+				stop()
+				sendError(req, "500", errCodeInternal, "encode event")
+				return
+			}
+
+			if len(chunk) > s.maxPublishBytes() {
+				stop()
+				sendError(req, "500", errCodeResponseTooLarge, "event exceeds max_payload")
+				return
+			}
+
+			if err := ctx.Err(); err != nil {
+				stop()
+				sendCodedError(req, s.errorFor(ctx, err))
+				return
+			}
+
+			if err := req.Respond(chunk); err != nil {
+				stop()
+				sendError(req, "500", errCodeResponseFailed, "send event failed")
+				return
+			}
 		}
 	}
 
