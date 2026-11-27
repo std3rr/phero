@@ -89,7 +89,7 @@ func (s *Server) AsTools(ctx context.Context, filter ToolFilter) ([]*llm.Tool, e
 					return nil, callErr
 				}
 
-				return callToolResultText(callResult), nil
+				return interpretCallToolResult(callResult)
 			},
 		)
 		if newToolErr != nil {
@@ -124,6 +124,29 @@ func normalizeMCPInputSchema(raw any) (map[string]any, error) {
 	}
 
 	return clone, nil
+}
+
+// interpretCallToolResult preserves the distinction between a
+// successful MCP exchange and a successful tool execution.
+//
+// MCP application-level tool failures are represented by IsError,
+// not necessarily by a JSON-RPC or transport error.
+func interpretCallToolResult(res *mcp.CallToolResult) (string, error) {
+	if res == nil {
+		return "", fmt.Errorf("MCP tool returned no result")
+	}
+
+	text := callToolResultText(res)
+
+	if res.IsError {
+		if text == "" {
+			return "", fmt.Errorf("MCP tool reported an execution failure")
+		}
+
+		return "", fmt.Errorf("MCP tool reported an execution failure: %s", text)
+	}
+
+	return text, nil
 }
 
 // callToolResultText extracts a readable textual representation of an MCP tool
